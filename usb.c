@@ -1,6 +1,6 @@
 //              ---- usb.c ----
 // this source code (making up part of the library for USB drivers)
-// is copyright 2026 Scott Parlane
+// is copyright 2026-2027 Scott Parlane
 // SPDX-License-Identifier: LGPL-3.0-only
 
 #include "stdlib.h"
@@ -9,6 +9,7 @@
 #include "usb/usb.h"
 
 #define CONTROL_TIME 5000 // ms
+#define BUSY_TIME 10 // ms, before asking again
 
 static u32 last_tag = 0x80000000; // (ours are from here up, so that they're not one that the driver uses)
 
@@ -55,7 +56,7 @@ static bool start(const usb_device *device, const usb_transfer *about, const voi
 	}
 	p.transfer = *about;
 	p.transfer.header = (usb_packet){ USB_TRANSFER, sizeof(p.transfer) - sizeof(usb_packet) + length };
-	if(length > 0){
+	if(length > 0 && data != NULL){
 		memcpy(p.transfer.data, data, length);
 	}
 	return ipc_reply(device->cap, &p, sizeof(p.transfer) + length, NULL, 0);
@@ -98,7 +99,17 @@ static usb_status transfer(const usb_device *device, usb_transfer *about, void *
 
 usb_status usb_control_transfer(const usb_device *device, u8 request_type, u8 request, u16 value, u16 index, void *data, u32 *length){
 	usb_transfer t = { .time = CONTROL_TIME, .request_type = request_type, .request = request, .value = value, .index = index };
-	return transfer(device, &t, data, length);
+	const u32 wanted = (length != NULL) ? *length : 0;
+	usb_status status = transfer(device, &t, data, length);
+	// (a device's drivers share this endpoint: a keyboard and mouse in one has two, which start at the same time)
+	for(u32 waited = 0; status == usb_busy && waited < CONTROL_TIME; waited += BUSY_TIME){
+		thread_sleep(BUSY_TIME);
+		if(length != NULL){
+			*length = wanted;
+		}
+		status = transfer(device, &t, data, length);
+	}
+	return status;
 }
 
 usb_status usb_data_transfer(const usb_device *device, u8 endpoint, void *data, u32 *length, u32 time){
